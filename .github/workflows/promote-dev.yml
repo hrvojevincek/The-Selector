@@ -1,0 +1,25 @@
+# Manual "push to prod": open a pull request from dev into main. Does not merge.
+name: Promote dev to main
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Open a pull request from dev to main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          existing=$(gh pr list --base main --head dev --state open --json url --jq '.[0].url // empty')
+          if [ -n "$existing" ]; then
+            echo "Promotion PR already open: $existing"
+            exit 0
+          fi
+          gh pr create --base main --head dev --title "Promote dev to main" --body "Manual promotion of dev to main. Review and merge with GitHub's merge button."

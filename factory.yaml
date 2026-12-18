@@ -1,5 +1,6 @@
 # How the AI factory works in The-Selector. Docs: https://github.com/hrvojevincek/ai-software-factory
 version: 1
+base_branch: dev
 agent: grok
 model: grok-4.3
 playbook: bug-fix
