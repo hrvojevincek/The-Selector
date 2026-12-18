@@ -1,0 +1,84 @@
+# One-shot review of pull request 17 with the current factory review prompt. Does not merge.
+name: review-pr-17
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  OPENCODE_VERSION: 2.6.4
+  REVIEW_MODEL: grok-4.7
+  RUN_DIR: /tmp/factory-run
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: factory/issue-16
+          path: app
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: hrvojevincek/ai-software-factory
+          ref: main
+          path: factory-src
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - run: npm install --global "@opencode/cli@$OPENCODE_VERSION"
+      - name: Review pull request 17 once
+        working-directory: app
+        env:
+          XAI_API_KEY: ${{ secrets.xai_api_key }}
+        run: |
+          mkdir -p "$RUN_DIR"
+          git fetch --quiet origin dev
+          git diff origin/dev...HEAD > "$RUN_DIR/diff.patch"
+          {
+            sed -e "s|{{ISSUE_NUMBER}}|16|g" \
+              -e "s|{{ISSUE_TITLE}}|Add a one-line comment to the README|g" \
+              -e "s|{{CHECKS}}|pnpm validate:full|g" \
+              -e "s|{{RUN_DIR}}|$RUN_DIR|g" \
+              "$GITHUB_WORKSPACE/factory-src/prompts/review.md"
+            echo
+            echo "## Diff"
+            cat "$RUN_DIR/diff.patch"
+          } > "$RUN_DIR/review-prompt.md"
+          rm -f "$RUN_DIR/review.md"
+          opencode run --standalone --auto --archived --format json \
+            --model "xai/$REVIEW_MODEL" \
+            --file "$RUN_DIR/review-prompt.md" \
+            "Challenge this diff. Do not edit the repository. Write only $RUN_DIR/review.md and end with VERDICT: approve or VERDICT: changes." \
+            < /dev/null | tee "$RUN_DIR/review.jsonl" || true
+          if [ ! -f "$RUN_DIR/review.md" ] && [ -f review.md ]; then
+            mv review.md "$RUN_DIR/review.md"
+          fi
+          git reset --hard HEAD
+          git clean -fd
+          python3 "$GITHUB_WORKSPACE/factory-src/scripts/factory.py" verdict --file "$RUN_DIR/review.md" || true
+          if [ -f "$RUN_DIR/review.md" ]; then
+            echo "REVIEW_FILE_PRESENT"
+            cat "$RUN_DIR/review.md"
+          else
+            echo "REVIEW_FILE_MISSING"
+          fi
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: factory-review-log
+          path: |
+            ${{ env.RUN_DIR }}/review.jsonl
+            ${{ env.RUN_DIR }}/review.md
+          if-no-files-found: warn
+          retention-days: 7
