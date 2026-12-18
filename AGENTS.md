@@ -2,6 +2,8 @@
 
 This project uses official/community AI tooling for accurate docs. Reload MCP in Cursor after config changes.
 
+Factory lessons: read [`.factory/LESSONS.md`](.factory/LESSONS.md) before changing code. Only a person edits that file.
+
 ## Svelte MCP (SvelteKit + Svelte 5)
 
 Configured in [`.cursor/mcp.json`](.cursor/mcp.json):

@@ -1,7 +1,7 @@
 # How the AI factory works in The-Selector. Docs: https://github.com/hrvojevincek/ai-software-factory
 version: 1
-agent: claude-code
-model: sonnet
+agent: grok
+model: grok-4.7
 playbook: bug-fix
 node_version: "22"
 setup: pnpm install --frozen-lockfile
