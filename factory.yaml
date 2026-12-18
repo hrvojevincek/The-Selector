@@ -1,0 +1,16 @@
+# How the AI factory works in The-Selector. Docs: https://github.com/hrvojevincek/ai-software-factory
+version: 1
+agent: claude-code
+model: sonnet
+playbook: bug-fix
+node_version: "22"
+setup: pnpm install --frozen-lockfile
+checks: pnpm validate:full      # svelte-check, Biome, Vitest, build; passes on main
+max_minutes: 30
+trigger_roles: [admin, maintain, write]
+trusted_bots: ["linear[bot]"]   # Linear's GitHub sync adds the ai label; confirm the bot's login on the first run
+lessons: .factory/LESSONS.md
+sensitive_paths:                # Spotify login and sessions: always reviewed by Hrvoje
+  - src/hooks.server.ts
+  - src/lib/server/auth/**
+  - src/routes/auth/**
