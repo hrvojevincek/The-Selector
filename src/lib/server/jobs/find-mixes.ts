@@ -1,7 +1,11 @@
 import type { FindMixesInput, FindMixesOutput } from "$lib/types/jobs";
 import type { MixSearchResult } from "$lib/types/mix";
 import { getCache } from "../cache";
-import { findMixesForArtist as findMixcloudMixes } from "../mixcloud/client";
+import { getYoutubeApiKey } from "../env";
+import {
+	findMixesForArtist as findMixcloudMixes,
+	MIXCLOUD_REQUEST_BUDGET_MS,
+} from "../mixcloud/client";
 import { normalizeArtistName, rankAndLimit } from "../mixes/rank";
 import { searchDjMixes } from "../youtube/client";
 
@@ -34,14 +38,24 @@ async function mapWithConcurrency<T, R>(
 	return results;
 }
 
+function mixesFromSettled(
+	result: PromiseSettledResult<MixSearchResult[]>,
+): MixSearchResult[] {
+	return result.status === "fulfilled" ? result.value : [];
+}
+
 /**
  * Finds DJ mixes for each artist via Mixcloud and YouTube.
- * Results are keyed by Spotify artist ID and cached for 24h per normalized name.
+ * A failure on one platform still returns the other platform's hits.
+ * Throws when no attempted platform completed a successful search.
+ * Results are keyed by Spotify artist ID and cached for 24h per normalized name
+ * when Mixcloud succeeds and YouTube succeeds or is unset.
  */
 export async function findMixesJob(
 	input: FindMixesInput,
 ): Promise<FindMixesOutput> {
 	const start = Date.now();
+	const deadlineMs = start + MIXCLOUD_REQUEST_BUDGET_MS;
 	const cache = getCache();
 	const maxResults = input.options?.maxResultsPerArtist ?? DEFAULT_MAX_RESULTS;
 	const results: Record<string, MixSearchResult[]> = {};
@@ -58,10 +72,23 @@ export async function findMixesJob(
 			return;
 		}
 
-		const [mixcloudResults, youtubeResults] = await Promise.all([
-			findMixcloudMixes(artist.name, PER_PLATFORM_FETCH),
+		const [mixcloudSettled, youtubeSettled] = await Promise.allSettled([
+			findMixcloudMixes(artist.name, PER_PLATFORM_FETCH, { deadlineMs }),
 			searchDjMixes(artist.name, PER_PLATFORM_FETCH),
 		]);
+
+		const mixcloudResults = mixesFromSettled(mixcloudSettled);
+		const youtubeResults = mixesFromSettled(youtubeSettled);
+		const mixcloudSucceeded = mixcloudSettled.status === "fulfilled";
+		const youtubeAttempted = Boolean(getYoutubeApiKey());
+		const youtubeSucceeded =
+			youtubeAttempted && youtubeSettled.status === "fulfilled";
+
+		if (!mixcloudSucceeded && !youtubeSucceeded) {
+			throw new Error(
+				`Mix search failed for ${artist.name}: no platform completed a successful search`,
+			);
+		}
 
 		const combined = rankAndLimit(
 			artist.name,
@@ -69,7 +96,12 @@ export async function findMixesJob(
 			maxResults,
 		);
 
-		await cache.set(cacheKey, combined, CACHE_TTL_SECONDS);
+		const youtubeOkOrSkipped =
+			!youtubeAttempted || youtubeSettled.status === "fulfilled";
+		if (mixcloudSucceeded && youtubeOkOrSkipped) {
+			await cache.set(cacheKey, combined, CACHE_TTL_SECONDS);
+		}
+
 		results[artist.spotifyId] = combined;
 		fetched++;
 	});

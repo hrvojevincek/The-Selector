@@ -114,4 +114,195 @@ describe("findMixesForArtist", () => {
 			),
 		).toBe(false);
 	});
+
+	it("does not sleep when Mixcloud 403 Retry-After exceeds the request budget", async () => {
+		const fetchMock = vi.fn(async () => ({
+			ok: false,
+			status: 403,
+			headers: {
+				get: (name: string) => (name === "Retry-After" ? "452" : null),
+			},
+			json: async () => ({
+				error: {
+					message: "You have hit your rate limit. Retry after 452 seconds.",
+					type: "RateLimitException",
+					retry_after: 452,
+				},
+			}),
+		}));
+		vi.stubGlobal("fetch", fetchMock);
+
+		const started = Date.now();
+		await expect(findMixesForArtist(ARTIST, 5)).rejects.toThrow(
+			/Mixcloud API error 403/,
+		);
+		expect(Date.now() - started).toBeLessThan(1000);
+		expect(fetchMock.mock.calls.length).toBeGreaterThan(0);
+		expect(fetchMock.mock.calls.length).toBeLessThanOrEqual(2);
+	});
+
+	it("retries Mixcloud once when 403 Retry-After fits in the request budget", async () => {
+		let cloudcastCalls = 0;
+		const fetchMock = vi.fn(async (input: FetchInput) => {
+			const url = new URL(
+				typeof input === "string"
+					? input
+					: input instanceof URL
+						? input.href
+						: input.url,
+			);
+
+			if (
+				url.pathname === "/search/" &&
+				url.searchParams.get("type") === "cloudcast"
+			) {
+				cloudcastCalls++;
+				if (cloudcastCalls === 1) {
+					return {
+						ok: false,
+						status: 403,
+						headers: {
+							get: (name: string) => (name === "Retry-After" ? "0" : null),
+						},
+						json: async () => ({
+							error: { retry_after: 0, type: "RateLimitException" },
+						}),
+					};
+				}
+				return jsonResponse({
+					data: [
+						{
+							key: MIX_KEY,
+							url: MIX_URL,
+							name: "Four Tet Essential Mix",
+							play_count: 1200,
+							audio_length: 3600,
+							pictures: { large: "https://example.com/four-tet.jpg" },
+						},
+					],
+				});
+			}
+
+			if (
+				url.pathname === "/search/" &&
+				url.searchParams.get("type") === "user"
+			) {
+				return jsonResponse({ data: [] });
+			}
+
+			throw new Error(`unexpected Mixcloud fetch: ${url.toString()}`);
+		});
+		vi.stubGlobal("fetch", fetchMock);
+
+		const results = await findMixesForArtist(ARTIST, 5);
+
+		expect(results).toHaveLength(1);
+		expect(results[0]?.title).toBe("Four Tet Essential Mix");
+		expect(cloudcastCalls).toBe(2);
+	});
+
+	it("keeps cloudcast hits when Mixcloud user search fails", async () => {
+		const fetchMock = vi.fn(async (input: FetchInput) => {
+			const url = new URL(
+				typeof input === "string"
+					? input
+					: input instanceof URL
+						? input.href
+						: input.url,
+			);
+
+			if (
+				url.pathname === "/search/" &&
+				url.searchParams.get("type") === "cloudcast"
+			) {
+				return jsonResponse({
+					data: [
+						{
+							key: MIX_KEY,
+							url: MIX_URL,
+							name: "Four Tet Essential Mix",
+							play_count: 1200,
+							audio_length: 3600,
+							pictures: { large: "https://example.com/four-tet.jpg" },
+						},
+					],
+				});
+			}
+
+			if (
+				url.pathname === "/search/" &&
+				url.searchParams.get("type") === "user"
+			) {
+				return {
+					ok: false,
+					status: 500,
+					json: async () => ({}),
+				};
+			}
+
+			throw new Error(`unexpected Mixcloud fetch: ${url.toString()}`);
+		});
+		vi.stubGlobal("fetch", fetchMock);
+
+		const results = await findMixesForArtist(ARTIST, 5);
+
+		expect(results).toHaveLength(1);
+		expect(results[0]?.title).toBe("Four Tet Essential Mix");
+		expect(results[0]?.source).toBe("search");
+	});
+
+	it("keeps cloudcast hits when matched user cloudcasts fail", async () => {
+		const fetchMock = vi.fn(async (input: FetchInput) => {
+			const url = new URL(
+				typeof input === "string"
+					? input
+					: input instanceof URL
+						? input.href
+						: input.url,
+			);
+
+			if (
+				url.pathname === "/search/" &&
+				url.searchParams.get("type") === "cloudcast"
+			) {
+				return jsonResponse({
+					data: [
+						{
+							key: MIX_KEY,
+							url: MIX_URL,
+							name: "Four Tet Essential Mix",
+							play_count: 1200,
+							audio_length: 3600,
+							pictures: { large: "https://example.com/four-tet.jpg" },
+						},
+					],
+				});
+			}
+
+			if (
+				url.pathname === "/search/" &&
+				url.searchParams.get("type") === "user"
+			) {
+				return jsonResponse({
+					data: [{ name: "Four Tet", username: "fourtet", key: "/fourtet/" }],
+				});
+			}
+
+			if (url.pathname === "/fourtet/cloudcasts/") {
+				return {
+					ok: false,
+					status: 500,
+					json: async () => ({}),
+				};
+			}
+
+			throw new Error(`unexpected Mixcloud fetch: ${url.toString()}`);
+		});
+		vi.stubGlobal("fetch", fetchMock);
+
+		const results = await findMixesForArtist(ARTIST, 5);
+
+		expect(results).toHaveLength(1);
+		expect(results[0]?.title).toBe("Four Tet Essential Mix");
+	});
 });
