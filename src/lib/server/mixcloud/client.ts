@@ -8,11 +8,100 @@ import { normalizeArtistName, rankAndLimit } from "../mixes/rank";
 
 const BASE_URL = "https://api.mixcloud.com";
 
-async function mixcloudFetch<T>(path: string): Promise<T> {
+/**
+ * Mix search must finish inside one serverless request.
+ * Mixcloud 403 `Retry-After` is often minutes (docs example: 452s).
+ */
+export const MIXCLOUD_REQUEST_BUDGET_MS = 10_000;
+
+/** Leave time after a wait so the retry fetch can still complete. */
+const RETRY_RESERVE_MS = 500;
+
+type MixcloudRateLimitBody = {
+	error?: { retry_after?: number };
+};
+
+export type MixcloudFetchOptions = {
+	/** Absolute epoch ms after which retries must not sleep. */
+	deadlineMs?: number;
+};
+
+function sleep(ms: number): Promise<void> {
+	return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function headerValue(response: Response, name: string): string | null {
+	if (typeof response.headers?.get !== "function") return null;
+	return response.headers.get(name);
+}
+
+function parseRetryAfterMs(value: string): number | null {
+	const seconds = Number(value);
+	if (Number.isFinite(seconds) && seconds >= 0) {
+		return seconds * 1000;
+	}
+
+	const dateMs = Date.parse(value);
+	if (!Number.isNaN(dateMs)) {
+		return Math.max(0, dateMs - Date.now());
+	}
+
+	return null;
+}
+
+async function readRetryAfterMs(response: Response): Promise<number | null> {
+	const header = headerValue(response, "Retry-After");
+	if (header) {
+		const fromHeader = parseRetryAfterMs(header);
+		if (fromHeader !== null) return fromHeader;
+	}
+
+	try {
+		const body = (await response.json()) as MixcloudRateLimitBody;
+		const retryAfter = body.error?.retry_after;
+		if (
+			typeof retryAfter === "number" &&
+			Number.isFinite(retryAfter) &&
+			retryAfter >= 0
+		) {
+			return retryAfter * 1000;
+		}
+	} catch {
+		return null;
+	}
+
+	return null;
+}
+
+function remainingBudgetMs(deadlineMs: number): number {
+	return deadlineMs - Date.now() - RETRY_RESERVE_MS;
+}
+
+function resolveDeadlineMs(options: MixcloudFetchOptions): number {
+	return options.deadlineMs ?? Date.now() + MIXCLOUD_REQUEST_BUDGET_MS;
+}
+
+async function mixcloudFetch<T>(
+	path: string,
+	options: MixcloudFetchOptions = {},
+	attempt = 0,
+): Promise<T> {
 	const url = path.startsWith("https://") ? path : `${BASE_URL}${path}`;
+	const deadlineMs = resolveDeadlineMs(options);
 	const response = await fetch(url, {
 		headers: { Accept: "application/json" },
 	});
+
+	if (response.status === 403 && attempt < 1) {
+		const retryAfterMs = await readRetryAfterMs(response);
+		if (
+			retryAfterMs !== null &&
+			retryAfterMs <= remainingBudgetMs(deadlineMs)
+		) {
+			await sleep(retryAfterMs);
+			return mixcloudFetch<T>(path, { deadlineMs }, attempt + 1);
+		}
+	}
 
 	if (!response.ok) {
 		throw new Error(`Mixcloud API error ${response.status} for ${url}`);
@@ -53,6 +142,7 @@ export { rankAndLimit };
 export async function searchCloudcasts(
 	query: string,
 	limit = 20,
+	options: MixcloudFetchOptions = {},
 ): Promise<MixcloudCloudcast[]> {
 	const params = new URLSearchParams({
 		q: query,
@@ -61,6 +151,7 @@ export async function searchCloudcasts(
 	});
 	const response = await mixcloudFetch<MixcloudSearchResponse>(
 		`/search/?${params.toString()}`,
+		options,
 	);
 	return (response.data ?? []) as MixcloudCloudcast[];
 }
@@ -68,6 +159,7 @@ export async function searchCloudcasts(
 export async function searchUsers(
 	query: string,
 	limit = 5,
+	options: MixcloudFetchOptions = {},
 ): Promise<MixcloudUser[]> {
 	const params = new URLSearchParams({
 		q: query,
@@ -76,6 +168,7 @@ export async function searchUsers(
 	});
 	const response = await mixcloudFetch<MixcloudSearchResponse>(
 		`/search/?${params.toString()}`,
+		options,
 	);
 	return (response.data ?? []) as MixcloudUser[];
 }
@@ -112,9 +205,11 @@ export function pickBestUserMatch(
 export async function getUserCloudcasts(
 	username: string,
 	limit = 20,
+	options: MixcloudFetchOptions = {},
 ): Promise<MixcloudCloudcast[]> {
 	const response = await mixcloudFetch<{ data?: MixcloudCloudcast[] }>(
 		`/${encodeURIComponent(username)}/cloudcasts/?limit=${limit}`,
+		options,
 	);
 	return response.data ?? [];
 }
@@ -126,10 +221,15 @@ export async function getUserCloudcasts(
 export async function findMixesForArtist(
 	artistName: string,
 	maxResults = 5,
+	options: MixcloudFetchOptions = {},
 ): Promise<MixSearchResult[]> {
+	const fetchOptions: MixcloudFetchOptions = {
+		deadlineMs: resolveDeadlineMs(options),
+	};
+
 	const [searchResults, users] = await Promise.all([
-		searchCloudcasts(artistName),
-		searchUsers(artistName),
+		searchCloudcasts(artistName, 20, fetchOptions),
+		searchUsers(artistName, 5, fetchOptions),
 	]);
 
 	const mixes: MixSearchResult[] = searchResults.map((c) =>
@@ -138,7 +238,11 @@ export async function findMixesForArtist(
 
 	const matchedUser = pickBestUserMatch(artistName, users);
 	if (matchedUser) {
-		const userMixes = await getUserCloudcasts(matchedUser.username);
+		const userMixes = await getUserCloudcasts(
+			matchedUser.username,
+			20,
+			fetchOptions,
+		);
 		for (const cloudcast of userMixes) {
 			mixes.push(mapCloudcastToResult(cloudcast, "user"));
 		}
