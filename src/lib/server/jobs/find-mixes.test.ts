@@ -2,6 +2,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { searchDjMixes } from "../youtube/client.js";
 import { findMixesJob } from "./find-mixes.js";
 
+const youtubeEnv = vi.hoisted(() => ({
+	apiKey: "test-youtube-key" as string | undefined,
+}));
+
+vi.mock("../env", () => ({
+	getYoutubeApiKey: () => youtubeEnv.apiKey,
+}));
+
 vi.mock("../cache", () => ({
 	getCache: () => ({
 		async get() {
@@ -41,6 +49,7 @@ function jsonResponse(body: unknown) {
 
 describe("findMixesJob Mixcloud ranking", () => {
 	afterEach(() => {
+		youtubeEnv.apiKey = "test-youtube-key";
 		vi.unstubAllGlobals();
 		vi.restoreAllMocks();
 	});
@@ -221,5 +230,46 @@ describe("findMixesJob Mixcloud ranking", () => {
 			output.results["spotify-caribou"]?.map((mix) => mix.platform),
 		).toEqual(["youtube"]);
 		expect(output.meta.fetched).toBe(1);
+	});
+
+	it("fails when Mixcloud and YouTube both fail for an artist", async () => {
+		vi.mocked(searchDjMixes).mockRejectedValueOnce(
+			new Error("YouTube API error 403"),
+		);
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => ({
+				ok: false,
+				status: 500,
+				json: async () => ({}),
+			})),
+		);
+
+		await expect(
+			findMixesJob({
+				artists: [{ spotifyId: "spotify-caribou", name: ARTIST }],
+				options: { maxResultsPerArtist: 10 },
+			}),
+		).rejects.toThrow(/no platform completed a successful search/);
+	});
+
+	it("fails when Mixcloud fails and YouTube is not configured", async () => {
+		youtubeEnv.apiKey = undefined;
+		vi.mocked(searchDjMixes).mockResolvedValueOnce([]);
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => ({
+				ok: false,
+				status: 500,
+				json: async () => ({}),
+			})),
+		);
+
+		await expect(
+			findMixesJob({
+				artists: [{ spotifyId: "spotify-caribou", name: ARTIST }],
+				options: { maxResultsPerArtist: 10 },
+			}),
+		).rejects.toThrow(/no platform completed a successful search/);
 	});
 });

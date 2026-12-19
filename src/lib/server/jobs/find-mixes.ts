@@ -1,6 +1,7 @@
 import type { FindMixesInput, FindMixesOutput } from "$lib/types/jobs";
 import type { MixSearchResult } from "$lib/types/mix";
 import { getCache } from "../cache";
+import { getYoutubeApiKey } from "../env";
 import {
 	findMixesForArtist as findMixcloudMixes,
 	MIXCLOUD_REQUEST_BUDGET_MS,
@@ -46,8 +47,9 @@ function mixesFromSettled(
 /**
  * Finds DJ mixes for each artist via Mixcloud and YouTube.
  * A failure on one platform still returns the other platform's hits.
+ * Throws when no attempted platform completed a successful search.
  * Results are keyed by Spotify artist ID and cached for 24h per normalized name
- * when both platforms succeed.
+ * when Mixcloud succeeds and YouTube succeeds or is unset.
  */
 export async function findMixesJob(
 	input: FindMixesInput,
@@ -77,6 +79,16 @@ export async function findMixesJob(
 
 		const mixcloudResults = mixesFromSettled(mixcloudSettled);
 		const youtubeResults = mixesFromSettled(youtubeSettled);
+		const mixcloudSucceeded = mixcloudSettled.status === "fulfilled";
+		const youtubeAttempted = Boolean(getYoutubeApiKey());
+		const youtubeSucceeded =
+			youtubeAttempted && youtubeSettled.status === "fulfilled";
+
+		if (!mixcloudSucceeded && !youtubeSucceeded) {
+			throw new Error(
+				`Mix search failed for ${artist.name}: no platform completed a successful search`,
+			);
+		}
 
 		const combined = rankAndLimit(
 			artist.name,
@@ -84,10 +96,9 @@ export async function findMixesJob(
 			maxResults,
 		);
 
-		const bothPlatformsSucceeded =
-			mixcloudSettled.status === "fulfilled" &&
-			youtubeSettled.status === "fulfilled";
-		if (bothPlatformsSucceeded) {
+		const youtubeOkOrSkipped =
+			!youtubeAttempted || youtubeSettled.status === "fulfilled";
+		if (mixcloudSucceeded && youtubeOkOrSkipped) {
 			await cache.set(cacheKey, combined, CACHE_TTL_SECONDS);
 		}
 

@@ -227,24 +227,39 @@ export async function findMixesForArtist(
 		deadlineMs: resolveDeadlineMs(options),
 	};
 
-	const [searchResults, users] = await Promise.all([
+	const [cloudcastSettled, usersSettled] = await Promise.allSettled([
 		searchCloudcasts(artistName, 20, fetchOptions),
 		searchUsers(artistName, 5, fetchOptions),
 	]);
 
-	const mixes: MixSearchResult[] = searchResults.map((c) =>
-		mapCloudcastToResult(c, "search"),
-	);
+	if (
+		cloudcastSettled.status === "rejected" &&
+		usersSettled.status === "rejected"
+	) {
+		throw cloudcastSettled.reason;
+	}
 
+	const mixes: MixSearchResult[] = [];
+	if (cloudcastSettled.status === "fulfilled") {
+		for (const cloudcast of cloudcastSettled.value) {
+			mixes.push(mapCloudcastToResult(cloudcast, "search"));
+		}
+	}
+
+	const users = usersSettled.status === "fulfilled" ? usersSettled.value : [];
 	const matchedUser = pickBestUserMatch(artistName, users);
 	if (matchedUser) {
-		const userMixes = await getUserCloudcasts(
-			matchedUser.username,
-			20,
-			fetchOptions,
-		);
-		for (const cloudcast of userMixes) {
-			mixes.push(mapCloudcastToResult(cloudcast, "user"));
+		try {
+			const userMixes = await getUserCloudcasts(
+				matchedUser.username,
+				20,
+				fetchOptions,
+			);
+			for (const cloudcast of userMixes) {
+				mixes.push(mapCloudcastToResult(cloudcast, "user"));
+			}
+		} catch {
+			// Keep cloudcast search hits when the matched profile lookup fails.
 		}
 	}
 

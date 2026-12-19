@@ -200,4 +200,109 @@ describe("findMixesForArtist", () => {
 		expect(results[0]?.title).toBe("Four Tet Essential Mix");
 		expect(cloudcastCalls).toBe(2);
 	});
+
+	it("keeps cloudcast hits when Mixcloud user search fails", async () => {
+		const fetchMock = vi.fn(async (input: FetchInput) => {
+			const url = new URL(
+				typeof input === "string"
+					? input
+					: input instanceof URL
+						? input.href
+						: input.url,
+			);
+
+			if (
+				url.pathname === "/search/" &&
+				url.searchParams.get("type") === "cloudcast"
+			) {
+				return jsonResponse({
+					data: [
+						{
+							key: MIX_KEY,
+							url: MIX_URL,
+							name: "Four Tet Essential Mix",
+							play_count: 1200,
+							audio_length: 3600,
+							pictures: { large: "https://example.com/four-tet.jpg" },
+						},
+					],
+				});
+			}
+
+			if (
+				url.pathname === "/search/" &&
+				url.searchParams.get("type") === "user"
+			) {
+				return {
+					ok: false,
+					status: 500,
+					json: async () => ({}),
+				};
+			}
+
+			throw new Error(`unexpected Mixcloud fetch: ${url.toString()}`);
+		});
+		vi.stubGlobal("fetch", fetchMock);
+
+		const results = await findMixesForArtist(ARTIST, 5);
+
+		expect(results).toHaveLength(1);
+		expect(results[0]?.title).toBe("Four Tet Essential Mix");
+		expect(results[0]?.source).toBe("search");
+	});
+
+	it("keeps cloudcast hits when matched user cloudcasts fail", async () => {
+		const fetchMock = vi.fn(async (input: FetchInput) => {
+			const url = new URL(
+				typeof input === "string"
+					? input
+					: input instanceof URL
+						? input.href
+						: input.url,
+			);
+
+			if (
+				url.pathname === "/search/" &&
+				url.searchParams.get("type") === "cloudcast"
+			) {
+				return jsonResponse({
+					data: [
+						{
+							key: MIX_KEY,
+							url: MIX_URL,
+							name: "Four Tet Essential Mix",
+							play_count: 1200,
+							audio_length: 3600,
+							pictures: { large: "https://example.com/four-tet.jpg" },
+						},
+					],
+				});
+			}
+
+			if (
+				url.pathname === "/search/" &&
+				url.searchParams.get("type") === "user"
+			) {
+				return jsonResponse({
+					data: [{ name: "Four Tet", username: "fourtet", key: "/fourtet/" }],
+				});
+			}
+
+			if (url.pathname === "/fourtet/cloudcasts/") {
+				return {
+					ok: false,
+					status: 500,
+					json: async () => ({}),
+				};
+			}
+
+			throw new Error(`unexpected Mixcloud fetch: ${url.toString()}`);
+		});
+		vi.stubGlobal("fetch", fetchMock);
+
+		const results = await findMixesForArtist(ARTIST, 5);
+
+		expect(results).toHaveLength(1);
+		expect(results[0]?.title).toBe("Four Tet Essential Mix");
+	});
 });
